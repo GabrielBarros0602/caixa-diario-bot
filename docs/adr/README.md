@@ -14,3 +14,4 @@ the old one and update the status of the old one; never rewrite history.
 | [0003](0003-sqlite-per-user.md) | Store entries in SQLite, isolated per user | Accepted |
 | [0004](0004-sao-paulo-time-zone-and-injected-clock.md) | Fix the time zone to America/Sao_Paulo and inject the clock | Accepted |
 | [0005](0005-allowlist-of-telegram-ids.md) | Restrict the bot with an allowlist of Telegram ids | Accepted |
+| [0006](0006-long-polling.md) | Receive updates by long polling, not webhook | Accepted |
