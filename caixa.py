@@ -9,7 +9,12 @@ Valores são guardados em centavos (inteiros) para nunca haver erro de arredonda
 from __future__ import annotations
 
 import re
+import sqlite3
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 FUSO = ZoneInfo("America/Sao_Paulo")
@@ -81,3 +86,124 @@ def interpretar_lancamento(args: list[str]) -> tuple[int, str]:
     valor = parse_valor(args[0])
     descricao = " ".join(args[1:]).strip()[:80] or "sem descrição"
     return valor, descricao
+
+
+# --------------------------------------------------------------------------
+# Resumos
+# --------------------------------------------------------------------------
+@dataclass(frozen=True)
+class Lancamento:
+    id: int
+    tipo: str
+    centavos: int
+    descricao: str
+    criado_em: datetime
+
+
+@dataclass(frozen=True)
+class Resumo:
+    vendas: int
+    despesas: int
+    qtd_vendas: int
+    qtd_despesas: int
+
+    @property
+    def saldo(self) -> int:
+        return self.vendas - self.despesas
+
+
+# --------------------------------------------------------------------------
+# Banco
+# --------------------------------------------------------------------------
+class Caixa:
+    def __init__(self, caminho: str | Path, relogio: Callable[[], datetime] | None = None):
+        self.relogio = relogio or (lambda: datetime.now(FUSO))
+        if str(caminho) != ":memory:":
+            Path(caminho).parent.mkdir(parents=True, exist_ok=True)
+        self.conexao = sqlite3.connect(caminho)
+        self.conexao.execute(
+            """
+            CREATE TABLE IF NOT EXISTS lancamentos (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                usuario_id INTEGER NOT NULL,
+                tipo TEXT NOT NULL CHECK (tipo IN ('venda', 'despesa')),
+                centavos INTEGER NOT NULL CHECK (centavos > 0),
+                descricao TEXT NOT NULL,
+                dia TEXT NOT NULL,          -- AAAA-MM-DD
+                criado_em TEXT NOT NULL     -- ISO 8601
+            )
+            """
+        )
+        self.conexao.execute("CREATE INDEX IF NOT EXISTS idx_usuario_dia ON lancamentos (usuario_id, dia)")
+        self.conexao.commit()
+
+    def fechar(self) -> None:
+        self.conexao.close()
+
+    def hoje(self) -> date:
+        return self.relogio().date()
+
+    # -- escrita ----------------------------------------------------------
+    def registrar(self, usuario_id: int, tipo: str, centavos: int, descricao: str) -> Lancamento:
+        if tipo not in TIPOS:
+            raise ValueError(f"Tipo inválido: {tipo}")
+        agora = self.relogio()
+        with self.conexao:
+            novo_id = self.conexao.execute(
+                "INSERT INTO lancamentos (usuario_id, tipo, centavos, descricao, dia, criado_em) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (usuario_id, tipo, centavos, descricao, agora.date().isoformat(), agora.isoformat(timespec="seconds")),
+            ).lastrowid
+        if novo_id is None:  # pragma: no cover - o SQLite sempre devolve o id após um INSERT
+            raise RuntimeError("o SQLite não devolveu o id do lançamento")
+        return Lancamento(novo_id, tipo, centavos, descricao, agora)
+
+    def desfazer(self, usuario_id: int) -> Lancamento | None:
+        """Remove o último lançamento DESTA pessoa e devolve o que foi removido."""
+        linha = self.conexao.execute(
+            "SELECT id, tipo, centavos, descricao, criado_em FROM lancamentos "
+            "WHERE usuario_id = ? ORDER BY id DESC LIMIT 1",
+            (usuario_id,),
+        ).fetchone()
+        if linha is None:
+            return None
+        with self.conexao:
+            self.conexao.execute("DELETE FROM lancamentos WHERE id = ? AND usuario_id = ?", (linha[0], usuario_id))
+        return self._para_lancamento(linha)
+
+    # -- leitura ----------------------------------------------------------
+    @staticmethod
+    def _para_lancamento(linha) -> Lancamento:
+        return Lancamento(linha[0], linha[1], linha[2], linha[3], datetime.fromisoformat(linha[4]))
+
+    def _listar(self, usuario_id: int, inicio: str, fim: str) -> list[Lancamento]:
+        linhas = self.conexao.execute(
+            "SELECT id, tipo, centavos, descricao, criado_em FROM lancamentos "
+            "WHERE usuario_id = ? AND dia >= ? AND dia < ? ORDER BY id",
+            (usuario_id, inicio, fim),
+        )
+        return [self._para_lancamento(lanc) for lanc in linhas]
+
+    @staticmethod
+    def _limites_mes(ano: int, mes: int) -> tuple[str, str]:
+        proximo = date(ano + (mes == 12), mes % 12 + 1, 1)
+        return date(ano, mes, 1).isoformat(), proximo.isoformat()
+
+    def lancamentos_do_dia(self, usuario_id: int, dia: date | None = None) -> list[Lancamento]:
+        dia = dia or self.hoje()
+        return self._listar(usuario_id, dia.isoformat(), date.fromordinal(dia.toordinal() + 1).isoformat())
+
+    def lancamentos_do_mes(self, usuario_id: int, ano: int | None = None, mes: int | None = None) -> list[Lancamento]:
+        hoje = self.hoje()
+        return self._listar(usuario_id, *self._limites_mes(ano or hoje.year, mes or hoje.month))
+
+    @staticmethod
+    def resumir(lancamentos: list[Lancamento]) -> Resumo:
+        vendas = [lanc for lanc in lancamentos if lanc.tipo == "venda"]
+        despesas = [lanc for lanc in lancamentos if lanc.tipo == "despesa"]
+        return Resumo(
+            vendas=sum(lanc.centavos for lanc in vendas),
+            despesas=sum(lanc.centavos for lanc in despesas),
+            qtd_vendas=len(vendas),
+            qtd_despesas=len(despesas),
+        )

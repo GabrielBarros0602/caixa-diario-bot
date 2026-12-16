@@ -1,11 +1,37 @@
+from datetime import datetime
+
 import pytest
 
 from caixa import (
+    FUSO,
+    Caixa,
     ErroDeEntrada,
     formatar_brl,
     interpretar_lancamento,
     parse_valor,
 )
+
+
+class Relogio:
+    """Relógio controlável para os testes."""
+
+    def __init__(self, ano=2026, mes=12, dia=15, hora=10):
+        self.atual = datetime(ano, mes, dia, hora, 0, tzinfo=FUSO)
+
+    def __call__(self):
+        return self.atual
+
+
+@pytest.fixture
+def relogio():
+    return Relogio()
+
+
+@pytest.fixture
+def caixa(relogio):
+    banco = Caixa(":memory:", relogio)
+    yield banco
+    banco.fechar()
 
 
 @pytest.mark.parametrize(
@@ -48,3 +74,55 @@ def test_interpretar_lancamento():
     assert len(interpretar_lancamento(["10", "x" * 200])[1]) == 80
     with pytest.raises(ErroDeEntrada):
         interpretar_lancamento([])
+
+
+def test_registrar_e_resumir_sem_erro_de_centavos(caixa):
+    for _ in range(3):
+        caixa.registrar(1, "venda", 10, "bala")  # 3 x R$ 0,10 = R$ 0,30 exatos
+    caixa.registrar(1, "despesa", 5, "sacola")
+    resumo = Caixa.resumir(caixa.lancamentos_do_dia(1))
+    assert (resumo.vendas, resumo.despesas, resumo.saldo) == (30, 5, 25)
+    assert (resumo.qtd_vendas, resumo.qtd_despesas) == (3, 1)
+
+
+def test_cada_pessoa_ve_apenas_os_proprios_dados(caixa):
+    caixa.registrar(1, "venda", 5000, "da Ana")
+    caixa.registrar(2, "venda", 900, "do Beto")
+    assert Caixa.resumir(caixa.lancamentos_do_dia(1)).vendas == 5000
+    assert Caixa.resumir(caixa.lancamentos_do_dia(2)).vendas == 900
+    assert caixa.desfazer(2).descricao == "do Beto"
+    assert len(caixa.lancamentos_do_dia(1)) == 1  # o da Ana continua lá
+
+
+def test_tipo_invalido_e_recusado(caixa):
+    with pytest.raises(ValueError):
+        caixa.registrar(1, "doacao", 100, "x")
+
+
+def test_desfazer_remove_o_ultimo_e_avisa_quando_vazio(caixa):
+    assert caixa.desfazer(1) is None
+    caixa.registrar(1, "venda", 1000, "primeira")
+    caixa.registrar(1, "despesa", 300, "segunda")
+    removido = caixa.desfazer(1)
+    assert (removido.tipo, removido.centavos, removido.descricao) == ("despesa", 300, "segunda")
+    assert [lanc.descricao for lanc in caixa.lancamentos_do_dia(1)] == ["primeira"]
+
+
+def test_hoje_nao_mistura_dias_e_o_mes_inclui_todos(caixa, relogio):
+    relogio.atual = datetime(2026, 12, 1, 9, 0, tzinfo=FUSO)
+    caixa.registrar(1, "venda", 1000, "dia 1")
+    relogio.atual = datetime(2026, 12, 15, 9, 0, tzinfo=FUSO)
+    caixa.registrar(1, "venda", 2000, "dia 15")
+    assert [lanc.descricao for lanc in caixa.lancamentos_do_dia(1)] == ["dia 15"]
+    assert len(caixa.lancamentos_do_mes(1)) == 2
+
+
+def test_mes_nao_inclui_meses_vizinhos_nem_quebra_em_dezembro(caixa, relogio):
+    relogio.atual = datetime(2026, 11, 30, 23, 59, tzinfo=FUSO)
+    caixa.registrar(1, "venda", 100, "novembro")
+    relogio.atual = datetime(2026, 12, 31, 23, 59, tzinfo=FUSO)
+    caixa.registrar(1, "venda", 200, "dezembro")
+    relogio.atual = datetime(2027, 1, 1, 0, 1, tzinfo=FUSO)
+    caixa.registrar(1, "venda", 400, "janeiro")
+    assert [lanc.descricao for lanc in caixa.lancamentos_do_mes(1, 2026, 12)] == ["dezembro"]
+    assert [lanc.descricao for lanc in caixa.lancamentos_do_mes(1)] == ["janeiro"]
