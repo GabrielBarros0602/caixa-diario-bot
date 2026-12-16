@@ -1,8 +1,12 @@
+import asyncio
 from datetime import datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from openpyxl import load_workbook
 
+import bot
 from caixa import (
     FUSO,
     Caixa,
@@ -157,3 +161,92 @@ def test_exportar_xlsx(caixa, tmp_path):
         ("Venda", "pão de queijo", 35.5),
         ("Despesa", "gelo", -12.0),
     ]
+
+
+def _atualizacao(usuario_id=1):
+    return SimpleNamespace(
+        effective_user=SimpleNamespace(id=usuario_id),
+        message=SimpleNamespace(reply_text=AsyncMock(), reply_document=AsyncMock()),
+    )
+
+
+def _contexto(caixa, args=None, permitidos=None):
+    app = SimpleNamespace(bot_data={"caixa": caixa, "permitidos": permitidos or set()})
+    return SimpleNamespace(application=app, args=args or [])
+
+
+def _resposta(update) -> str:
+    return update.message.reply_text.call_args.args[0]
+
+
+def test_ids_autorizados():
+    assert bot.ids_autorizados("123, 456") == {123, 456}
+    assert bot.ids_autorizados("") == set() and bot.ids_autorizados(None) == set()
+    with pytest.raises(SystemExit):
+        bot.ids_autorizados("12a")
+
+
+def test_comando_venda_registra_e_confirma(caixa):
+    update = _atualizacao()
+    asyncio.run(bot.cmd_venda(update, _contexto(caixa, ["35,50", "pão", "de", "queijo"])))
+    assert _resposta(update) == "Venda registrada: R$ 35,50 (pão de queijo)"
+    assert len(caixa.lancamentos_do_dia(1)) == 1
+
+
+def test_comando_com_valor_invalido_nao_grava(caixa):
+    update = _atualizacao()
+    asyncio.run(bot.cmd_despesa(update, _contexto(caixa, ["abc"])))
+    assert "Não entendi o valor" in _resposta(update)
+    assert caixa.lancamentos_do_dia(1) == []
+
+
+def test_comando_sem_argumentos_mostra_exemplo(caixa):
+    update = _atualizacao()
+    asyncio.run(bot.cmd_venda(update, _contexto(caixa)))
+    assert "Exemplo: /venda" in _resposta(update)
+
+
+def test_desfazer_pelo_bot(caixa):
+    update = _atualizacao()
+    asyncio.run(bot.cmd_desfazer(update, _contexto(caixa)))
+    assert _resposta(update) == "Não há lançamentos para desfazer."
+    caixa.registrar(1, "venda", 1000, "teste")
+    asyncio.run(bot.cmd_desfazer(update, _contexto(caixa)))
+    assert _resposta(update) == "Apagado: venda de R$ 10,00 (teste)"
+
+
+def test_usuario_nao_autorizado_e_bloqueado(caixa):
+    update = _atualizacao(usuario_id=999)
+    asyncio.run(bot.cmd_venda(update, _contexto(caixa, ["10"], permitidos={1})))
+    assert _resposta(update) == "Este bot é privado."
+    assert caixa.lancamentos_do_dia(999) == []
+
+
+def test_usuario_autorizado_passa(caixa):
+    update = _atualizacao(usuario_id=1)
+    asyncio.run(bot.cmd_venda(update, _contexto(caixa, ["10"], permitidos={1})))
+    assert _resposta(update).startswith("Venda registrada")
+
+
+def test_atualizacao_sem_remetente_e_ignorada_mesmo_sem_lista_de_ids(caixa):
+    update = _atualizacao()
+    update.effective_user = None
+    asyncio.run(bot.cmd_hoje(update, _contexto(caixa)))
+    update.message.reply_text.assert_not_called()
+
+
+def test_exportar_envia_planilha(caixa):
+    update = _atualizacao()
+    asyncio.run(bot.cmd_exportar(update, _contexto(caixa)))
+    assert "Nenhum lançamento" in _resposta(update)
+
+    caixa.registrar(1, "venda", 1000, "x")
+    asyncio.run(bot.cmd_exportar(update, _contexto(caixa)))
+    envio = update.message.reply_document.call_args
+    assert envio.kwargs["filename"] == "caixa-2026-12.xlsx"
+
+
+def test_aplicacao_registra_todos_os_comandos(caixa):
+    app = bot.montar_aplicacao("123456:TOKEN-DE-TESTE", caixa, {1})
+    comandos = {c for h in app.handlers[0] for c in getattr(h, "commands", set())}
+    assert comandos == {"start", "ajuda", "venda", "despesa", "hoje", "mes", "desfazer", "exportar"}
