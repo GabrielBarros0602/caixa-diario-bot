@@ -11,3 +11,4 @@ the old one and update the status of the old one; never rewrite history.
 |-----|-------|--------|
 | [0001](0001-integer-cents.md) | Represent money as integer cents | Accepted |
 | [0002](0002-rules-apart-from-telegram.md) | Keep business rules out of the Telegram layer | Accepted |
+| [0003](0003-sqlite-per-user.md) | Store entries in SQLite, isolated per user | Accepted |
