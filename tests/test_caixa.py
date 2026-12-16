@@ -9,6 +9,8 @@ from caixa import (
     formatar_brl,
     interpretar_lancamento,
     parse_valor,
+    texto_hoje,
+    texto_mes,
 )
 
 
@@ -126,3 +128,16 @@ def test_mes_nao_inclui_meses_vizinhos_nem_quebra_em_dezembro(caixa, relogio):
     caixa.registrar(1, "venda", 400, "janeiro")
     assert [lanc.descricao for lanc in caixa.lancamentos_do_mes(1, 2026, 12)] == ["dezembro"]
     assert [lanc.descricao for lanc in caixa.lancamentos_do_mes(1)] == ["janeiro"]
+
+
+def test_textos_de_resumo(caixa):
+    assert "Nenhum lançamento" in texto_hoje(caixa, 1)
+    caixa.registrar(1, "venda", 3550, "pão de queijo")
+    caixa.registrar(1, "despesa", 1200, "gelo")
+    hoje = texto_hoje(caixa, 1)
+    assert "Hoje, 15/12/2026" in hoje
+    assert "+ R$ 35,50  pão de queijo" in hoje
+    assert "Saldo: R$ 23,50" in hoje
+    mes = texto_mes(caixa, 1)
+    assert mes.startswith("Dezembro de 2026")
+    assert "Vendas: R$ 35,50 (1)" in mes and "Despesas: R$ 12,00 (1)" in mes

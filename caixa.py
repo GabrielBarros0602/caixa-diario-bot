@@ -207,3 +207,45 @@ class Caixa:
             qtd_vendas=len(vendas),
             qtd_despesas=len(despesas),
         )
+
+
+# --------------------------------------------------------------------------
+# Textos das respostas
+# --------------------------------------------------------------------------
+def texto_confirmacao(lanc: Lancamento) -> str:
+    rotulo = "Venda" if lanc.tipo == "venda" else "Despesa"
+    return f"{rotulo} registrada: {formatar_brl(lanc.centavos)} ({lanc.descricao})"
+
+
+def texto_remocao(lanc: Lancamento) -> str:
+    rotulo = "venda" if lanc.tipo == "venda" else "despesa"
+    return f"Apagado: {rotulo} de {formatar_brl(lanc.centavos)} ({lanc.descricao})"
+
+
+def texto_resumo(titulo: str, lancamentos: list[Lancamento], detalhar: bool) -> str:
+    if not lancamentos:
+        return f"{titulo}\nNenhum lançamento ainda."
+    r = Caixa.resumir(lancamentos)
+    linhas = [titulo, ""]
+    if detalhar:
+        for lanc in lancamentos:
+            sinal = "+" if lanc.tipo == "venda" else "-"
+            linhas.append(f"{lanc.criado_em:%H:%M}  {sinal} {formatar_brl(lanc.centavos)}  {lanc.descricao}")
+        linhas.append("")
+    linhas += [
+        f"Vendas: {formatar_brl(r.vendas)} ({r.qtd_vendas})",
+        f"Despesas: {formatar_brl(r.despesas)} ({r.qtd_despesas})",
+        f"Saldo: {formatar_brl(r.saldo)}",
+    ]
+    return "\n".join(linhas)
+
+
+def texto_hoje(caixa: Caixa, usuario_id: int) -> str:
+    dia = caixa.hoje()
+    return texto_resumo(f"Hoje, {dia:%d/%m/%Y}", caixa.lancamentos_do_dia(usuario_id, dia), detalhar=True)
+
+
+def texto_mes(caixa: Caixa, usuario_id: int) -> str:
+    hoje = caixa.hoje()
+    titulo = f"{MESES[hoje.month - 1].capitalize()} de {hoje.year}"
+    return texto_resumo(titulo, caixa.lancamentos_do_mes(usuario_id), detalhar=False)
