@@ -15,7 +15,14 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from typing import cast
 from zoneinfo import ZoneInfo
+
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.properties import PageSetupProperties
+from openpyxl.worksheet.worksheet import Worksheet
 
 FUSO = ZoneInfo("America/Sao_Paulo")
 VALOR_MAXIMO_CENTAVOS = 100_000_000  # R$ 1.000.000,00
@@ -249,3 +256,64 @@ def texto_mes(caixa: Caixa, usuario_id: int) -> str:
     hoje = caixa.hoje()
     titulo = f"{MESES[hoje.month - 1].capitalize()} de {hoje.year}"
     return texto_resumo(titulo, caixa.lancamentos_do_mes(usuario_id), detalhar=False)
+
+
+# --------------------------------------------------------------------------
+# Exportação
+# --------------------------------------------------------------------------
+def exportar_xlsx(lancamentos: list[Lancamento], destino: Path, titulo: str) -> Path:
+    cor = "1F4E78"
+    formato = '"R$" #,##0.00'
+    wb = Workbook()
+
+    resumo = cast(Worksheet, wb.active)
+    resumo.title = "Resumo"
+    r = Caixa.resumir(lancamentos)
+    resumo["A1"] = f"Caixa diário: {titulo}"
+    resumo["A1"].font = Font(size=16, bold=True, color=cor)
+    for linha, (rotulo, valor) in enumerate(
+        [("Vendas", r.vendas / 100), ("Despesas", r.despesas / 100), ("Saldo", r.saldo / 100)], start=3
+    ):
+        resumo.cell(row=linha, column=1, value=rotulo)
+        celula = resumo.cell(row=linha, column=2, value=valor)
+        celula.number_format = formato
+        celula.font = Font(bold=True)
+    resumo.column_dimensions["A"].width = 16
+    resumo.column_dimensions["B"].width = 18
+
+    aba = wb.create_sheet("Lançamentos")
+    aba.append(["Data", "Hora", "Tipo", "Descrição", "Valor"])
+    for indice, largura in enumerate([12, 8, 10, 40, 14], start=1):
+        celula = aba.cell(row=1, column=indice)
+        celula.font = Font(bold=True, color="FFFFFF")
+        celula.fill = PatternFill("solid", fgColor=cor)
+        celula.alignment = Alignment(horizontal="center")
+        aba.column_dimensions[get_column_letter(indice)].width = largura
+    aba.freeze_panes = "A2"
+    for lanc in lancamentos:
+        valor = lanc.centavos / 100 * (1 if lanc.tipo == "venda" else -1)
+        aba.append(
+            [
+                lanc.criado_em.date(),
+                lanc.criado_em.time().replace(microsecond=0),
+                lanc.tipo.capitalize(),
+                lanc.descricao,
+                valor,
+            ]
+        )
+        linha = aba.max_row
+        aba.cell(row=linha, column=1).number_format = "dd/mm/yyyy"
+        aba.cell(row=linha, column=2).number_format = "hh:mm"
+        aba.cell(row=linha, column=2).alignment = Alignment(horizontal="center")
+        aba.cell(row=linha, column=1).alignment = Alignment(horizontal="center")
+        aba.cell(row=linha, column=5).number_format = formato
+
+    for pronta in wb.worksheets:  # impressão: paisagem, cabendo na largura
+        pronta.page_setup.orientation = "landscape"
+        pronta.page_setup.fitToWidth = 1
+        pronta.page_setup.fitToHeight = 0
+        pronta.sheet_properties.pageSetUpPr = PageSetupProperties(fitToPage=True)
+
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    wb.save(destino)
+    return destino

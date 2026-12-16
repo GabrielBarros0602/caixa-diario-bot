@@ -1,11 +1,13 @@
 from datetime import datetime
 
 import pytest
+from openpyxl import load_workbook
 
 from caixa import (
     FUSO,
     Caixa,
     ErroDeEntrada,
+    exportar_xlsx,
     formatar_brl,
     interpretar_lancamento,
     parse_valor,
@@ -141,3 +143,17 @@ def test_textos_de_resumo(caixa):
     mes = texto_mes(caixa, 1)
     assert mes.startswith("Dezembro de 2026")
     assert "Vendas: R$ 35,50 (1)" in mes and "Despesas: R$ 12,00 (1)" in mes
+
+
+def test_exportar_xlsx(caixa, tmp_path):
+    caixa.registrar(1, "venda", 3550, "pão de queijo")
+    caixa.registrar(1, "despesa", 1200, "gelo")
+    arquivo = exportar_xlsx(caixa.lancamentos_do_mes(1), tmp_path / "caixa.xlsx", "dezembro de 2026")
+    wb = load_workbook(arquivo)
+    assert wb.sheetnames == ["Resumo", "Lançamentos"]
+    assert [wb["Resumo"].cell(row=r, column=2).value for r in (3, 4, 5)] == [35.5, 12.0, 23.5]
+    linhas = list(wb["Lançamentos"].iter_rows(min_row=2, values_only=True))
+    assert [(lanc[2], lanc[3], lanc[4]) for lanc in linhas] == [
+        ("Venda", "pão de queijo", 35.5),
+        ("Despesa", "gelo", -12.0),
+    ]
